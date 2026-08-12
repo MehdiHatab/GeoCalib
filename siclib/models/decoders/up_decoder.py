@@ -81,7 +81,9 @@ class UpDecoder(BaseModel):
     def _forward(self, data):
         out = {}
         x, log_confidence = self.decoder(data["features"])
-        up = self.linear_pred_up(x)
+        # Normalize the two-vector in float32. Half precision can underflow
+        # its norm near zero and produce a finite loss with non-finite gradients.
+        up = self.linear_pred_up(x).float()
 
         if self.predict_uncertainty:
             out["up_confidence"] = torch.sigmoid(log_confidence)
@@ -90,7 +92,7 @@ class UpDecoder(BaseModel):
             out["up_field"] = decode_up_bin(up.argmax(dim=1), self.num_classes)
             return out
 
-        up = F.normalize(up, dim=1)
+        up = F.normalize(up, dim=1, eps=1e-6)
 
         out["up_field"] = up
         return out

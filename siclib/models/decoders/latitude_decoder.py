@@ -81,7 +81,8 @@ class LatitudeDecoder(BaseModel):
     def _forward(self, data):
         out = {}
         x, log_confidence = self.decoder(data["features"])
-        lat = self.linear_pred_latitude(x)
+        # Keep tanh/asin and their backward pass in float32 near the poles.
+        lat = self.linear_pred_latitude(x).float()
 
         if self.predict_uncertainty:
             out["latitude_confidence"] = torch.sigmoid(log_confidence)

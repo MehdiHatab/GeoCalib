@@ -29,6 +29,12 @@ train:
   keep_last_checkpoints: 3
   writer: null
   test_every_epoch: 1000 # skip heavy in-loop benchmarks on Kaggle
+  best_key: loss/perspective_total # LM loss is metrics-only when detached
+
+  # T4 float16 overflows at GradScaler's default 65536 during the first few
+  # backward passes. Start at the scale that dynamic scaling converges to.
+  grad_scaler_options:
+    init_scale: 8192
 
   # The uncertainty heads only receive gradients through LM. They are
   # intentionally unused when detach_optimizer is enabled, so tell DDP to

@@ -22,7 +22,6 @@ import numpy as np
 import torch
 from hydra import compose, initialize
 from omegaconf import OmegaConf
-from torch.cuda.amp import GradScaler, autocast
 from tqdm import tqdm
 
 from siclib import __module_name__, logger
@@ -82,6 +81,7 @@ default_train_conf = {
     "dataset_callback_fn": None,  # data func called at the start of each epoch
     "dataset_callback_on_val": False,  # call data func on val data?
     "clip_grad": None,
+    "grad_scaler_options": {},  # options for AMP GradScaler, e.g. init_scale
     "pr_curves": {},
     "plot": None,
     "submodules": [],
@@ -90,6 +90,13 @@ default_train_conf = {
     "find_unused_parameters": False,
 }
 default_train_conf = OmegaConf.create(default_train_conf)
+
+
+def make_grad_scaler(enabled, options):
+    """Create a GradScaler with the current API and support older PyTorch releases."""
+    if hasattr(torch, "amp") and hasattr(torch.amp, "GradScaler"):
+        return torch.amp.GradScaler("cuda", enabled=enabled, **options)
+    return torch.cuda.amp.GradScaler(enabled=enabled, **options)
 
 
 def get_lr_scheduler(optimizer, conf):
@@ -293,6 +300,7 @@ def training(rank, conf, output_dir, args):
     else:
         device = get_device()
     logger.info(f"Using device {device}")
+    amp_device_type = "cuda" if torch.cuda.is_available() else torch.device(device).type
 
     dataset = get_dataset(data_conf.name)(data_conf)
 
@@ -367,8 +375,15 @@ def training(rank, conf, output_dir, args):
 
     lr_params = pack_lr_parameters(params, conf.train.lr, conf.train.lr_scaling)
     optimizer = optimizer_fn(lr_params, lr=conf.train.lr, **conf.train.optimizer_options)
-    scaler = GradScaler(enabled=args.mixed_precision is not None)
-    logger.info(f"Training with mixed_precision={args.mixed_precision}")
+    scaler = make_grad_scaler(
+        enabled=args.mixed_precision is not None,
+        options=conf.train.grad_scaler_options,
+    )
+    logger.info(
+        "Training with mixed_precision=%s (initial gradient scale=%g)",
+        args.mixed_precision,
+        scaler.get_scale(),
+    )
 
     mp_dtype = {
         "float16": torch.float16,
@@ -484,7 +499,11 @@ def training(rank, conf, output_dir, args):
             model.train()
             optimizer.zero_grad()
 
-            with autocast(enabled=args.mixed_precision is not None, dtype=mp_dtype):
+            with torch.autocast(
+                device_type=amp_device_type,
+                enabled=args.mixed_precision is not None,
+                dtype=mp_dtype,
+            ):
                 data = batch_to_device(data, device, non_blocking=False)
                 pred = model(data)
                 losses, metrics = loss_fn(pred, data)
@@ -516,6 +535,7 @@ def training(rank, conf, output_dir, args):
                     if detected_anomaly:
                         raise RuntimeError("Detected anomaly in training.")
 
+                optimizer_stepped = False
                 if conf.train.get("clip_grad", None):
                     scaler.unscale_(optimizer)
                     try:
@@ -524,15 +544,33 @@ def training(rank, conf, output_dir, args):
                             max_norm=conf.train.clip_grad,
                             error_if_nonfinite=True,
                         )
+                    except RuntimeError as error:
+                        if "non-finite" not in str(error):
+                            raise
+                        bad_gradients = find_nonfinite_gradients(model)
+                        previous_scale = scaler.get_scale()
+                        scaler.update()
+                        if rank == 0:
+                            details = ", ".join(bad_gradients) or "finite values with norm overflow"
+                            logger.warning(
+                                "Non-finite gradients at iteration %d (AMP scale %g -> %g): %s. "
+                                "Optimizer and scheduler were not advanced.",
+                                it,
+                                previous_scale,
+                                scaler.get_scale(),
+                                details,
+                            )
+                    else:
                         scaler.step(optimizer)
-                    except RuntimeError:
-                        logger.warning("NaN detected in gradient clipping. Skipping iteration.")
-                    scaler.update()
+                        scaler.update()
+                        optimizer_stepped = True
                 else:
+                    previous_scale = scaler.get_scale()
                     scaler.step(optimizer)
                     scaler.update()
+                    optimizer_stepped = scaler.get_scale() >= previous_scale
 
-                if not conf.train.lr_schedule.on_epoch:
+                if optimizer_stepped and not conf.train.lr_schedule.on_epoch:
                     [lr_scheduler.step() for _ in range(args.n_gpus if args.distributed else 1)]
             else:
                 if rank == 0:
@@ -682,6 +720,20 @@ def training(rank, conf, output_dir, args):
     logger.info(f"Finished training on process {rank}.")
     if rank == 0:
         writer.close()
+
+
+def find_nonfinite_gradients(model, limit: int = 8):
+    """Return names and counts for the first parameters with NaN/Inf gradients."""
+    bad_gradients = []
+    for name, parameter in model.named_parameters():
+        if parameter.grad is None:
+            continue
+        nonfinite = ~torch.isfinite(parameter.grad)
+        if nonfinite.any():
+            bad_gradients.append(f"{name} ({nonfinite.sum().item()}/{parameter.grad.numel()})")
+            if len(bad_gradients) >= limit:
+                break
+    return bad_gradients
 
 
 def loss_has_nan(loss: torch.Tensor, distributed: bool) -> bool:

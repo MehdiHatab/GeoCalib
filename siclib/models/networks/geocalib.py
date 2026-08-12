@@ -53,16 +53,20 @@ class GeoCalib(BaseModel):
         }
 
         if self.optimizer is not None:
-            optimizer_input = out
-            if self.conf.detach_optimizer:
-                # The optimizer has no trainable parameters of its own. Detaching
-                # its tensor inputs avoids retaining the unrolled LM graph while
-                # preserving optimized predictions and metrics.
-                optimizer_input = {
-                    key: value.detach() if isinstance(value, torch.Tensor) else value
-                    for key, value in out.items()
-                }
-            out |= self.optimizer(optimizer_input)
+            # Solving the LM system in float16 makes its Hessian and Cholesky
+            # factorization unnecessarily fragile. Cast floating inputs and
+            # disable autocast for this numerical block. Casting preserves the
+            # graph unless detach_optimizer was explicitly requested.
+            optimizer_input = {}
+            for key, value in out.items():
+                if isinstance(value, torch.Tensor):
+                    value = value.detach() if self.conf.detach_optimizer else value
+                    value = value.float() if value.is_floating_point() else value
+                optimizer_input[key] = value
+
+            device_type = optimizer_input["up_field"].device.type
+            with torch.autocast(device_type=device_type, enabled=False):
+                out |= self.optimizer(optimizer_input)
 
             if self.conf.detach_optimizer:
                 # Confidence is only trained through the LM objective (the field
