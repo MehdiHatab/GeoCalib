@@ -260,16 +260,24 @@ def render_kb4_dataset(
         panos = [p for p in pano_split.glob("*") if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".hdr", ".exr"}]
         print(f"Rendering {len(panos)} {split} panoramas on {device} ...")
         rows = []
+        failures = []
         for pano in panos:
             try:
                 rows.extend(gen.generate_images_from_pano(pano, persp_split))
             except Exception as exc:  # noqa: BLE001
+                failures.append((pano.name, exc))
                 print(f"  skip {pano.name}: {exc}")
+        if panos and not rows:
+            first_name, first_error = failures[0] if failures else (panos[0].name, "no valid crops")
+            raise RuntimeError(
+                f"Rendering produced no {split} images; first failure was "
+                f"{first_name}: {first_error}"
+            )
         gen.infos[split] = rows
         import pandas as pd
 
         pd.DataFrame(rows).to_csv(conf[f"{split}_csv"])
-        print(f"  wrote {len(rows)} {split} images")
+        print(f"  wrote {len(rows)} {split} images ({len(failures)} panoramas skipped)")
     try:
         gen.plot_distributions()
     except Exception as exc:  # noqa: BLE001
@@ -278,12 +286,16 @@ def render_kb4_dataset(
 
 
 def dataset_is_ready(out_dir: Path, min_train: int = 16) -> bool:
-    csv = out_dir / "train.csv"
-    img_dir = out_dir / "train"
-    if not csv.exists() or not img_dir.exists():
-        return False
-    n = len(list(img_dir.glob("*.jpg")))
-    return n >= min_train
+    """Check that every split has metadata and enough rendered images."""
+    minimums = {"train": min_train, "val": 1, "test": 1}
+    for split, minimum in minimums.items():
+        csv = out_dir / f"{split}.csv"
+        img_dir = out_dir / split
+        if not csv.exists() or not img_dir.exists():
+            return False
+        if len(list(img_dir.glob("*.jpg"))) < minimum:
+            return False
+    return True
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:

@@ -572,6 +572,44 @@ class KB4(BaseCamera):
             dist = dist.clamp(*dist_range)
         return self.__class__(torch.cat([self.size, self.f, self.c, dist], -1))
 
+    @classmethod
+    def distortion_is_valid(
+        cls,
+        dist: torch.Tensor,
+        min_slope: float = 0.05,
+        num_samples: int = 64,
+    ) -> torch.Tensor:
+        """Check that the KB radial mapping is positive and monotonic.
+
+        A valid calibration must have both ``P(theta) > 0`` and
+        ``d(theta * P(theta)) / dtheta > 0`` over the front hemisphere.
+        Otherwise multiple incident angles can map to the same image radius,
+        making KB undistortion ambiguous or numerically unstable.
+
+        Args:
+            dist: Distortion coefficients with shape ``(..., 4)``.
+            min_slope: Smallest accepted value for P and its radial derivative.
+            num_samples: Number of angles used to check the interval.
+
+        Returns:
+            A boolean tensor with shape ``dist.shape[:-1]``.
+        """
+        if dist.shape[-1] != 4:
+            raise ValueError(f"Expected four KB coefficients, got shape {dist.shape}")
+
+        theta = torch.linspace(0, cls._max_theta, num_samples, device=dist.device, dtype=dist.dtype)
+        powers = dist.new_tensor([2, 4, 6, 8])
+        terms = theta.unsqueeze(-1) ** powers
+        weighted_terms = dist.unsqueeze(-2) * terms
+        P = 1 + weighted_terms.sum(-1)
+        Q = 1 + (weighted_terms * dist.new_tensor([3, 5, 7, 9])).sum(-1)
+        return (
+            torch.isfinite(P).all(-1)
+            & torch.isfinite(Q).all(-1)
+            & (P > min_slope).all(-1)
+            & (Q > min_slope).all(-1)
+        )
+
     def _k_broadcast(self, p2d: torch.Tensor):
         """Broadcast k1–k4 to (..., 1) so they match r / θ of shape (..., 1)."""
         extra = (1,) * (p2d.ndim - self.dist.ndim)
@@ -653,7 +691,17 @@ class KB4(BaseCamera):
         theta = self._undistort_theta(r_d_safe)
         r = torch.tan(theta)
         scale = torch.where(r_d < self._eps_r, torch.ones_like(r_d), r / r_d_safe)
-        valid = (r_d < self._max_theta) & torch.isfinite(scale.squeeze(-1))
+
+        # theta_d is a distorted radius and can legitimately exceed pi/2.
+        # Validate the recovered incident angle and its reprojection instead.
+        P, *_ = self._poly_PQ(theta, p2d)
+        inversion_error = (theta * P - r_d).abs()
+        tolerance = 1e-5 + 1e-4 * r_d
+        valid = (
+            (theta.squeeze(-1) < self._max_theta)
+            & torch.isfinite(scale.squeeze(-1))
+            & (inversion_error.squeeze(-1) <= tolerance.squeeze(-1))
+        )
         return p2d * scale, valid
 
     @autocast

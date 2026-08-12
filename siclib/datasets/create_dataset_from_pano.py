@@ -168,6 +168,41 @@ class DatasetGenerator:
         sampler = getattr(scipy.stats, param_conf.type)
         return torch.tensor(sampler.rvs(random_state=generator, **param_conf.options))
 
+    def _resample_invalid_distortion(self, params, pano_stem: str, yaws) -> None:
+        """Resample non-invertible distortion coefficients in-place.
+
+        Camera models may expose ``distortion_is_valid`` when independently
+        sampled coefficients can produce a folded radial mapping. The retry
+        seeds are deterministic so interrupted dataset generation remains
+        reproducible.
+        """
+        validator = getattr(self.camera_model, "distortion_is_valid", None)
+        coefficient_names = ("k1", "k2", "k3", "k4")
+        if validator is None or not all(name in params for name in coefficient_names):
+            return
+
+        dist = torch.stack([torch.stack(params[name]) for name in coefficient_names], dim=-1)
+        invalid_indices = (~validator(dist)).nonzero(as_tuple=False).flatten().tolist()
+        for idx in invalid_indices:
+            for attempt in range(1, 101):
+                candidate = torch.stack(
+                    [
+                        self.sample_value(
+                            name,
+                            f"{pano_stem}{name}{yaws[idx]}-distortion-retry-{attempt}",
+                        )
+                        for name in coefficient_names
+                    ]
+                )
+                if bool(validator(candidate.unsqueeze(0)).item()):
+                    for coefficient_idx, name in enumerate(coefficient_names):
+                        params[name][idx] = candidate[coefficient_idx]
+                    break
+            else:
+                raise RuntimeError(
+                    f"Could not sample valid distortion for {pano_stem} view {idx} after 100 tries"
+                )
+
     def plot_distributions(self):
         """Plot parameter distributions."""
         fig, ax = plt.subplots(3, 3, figsize=(15, 10))
@@ -238,6 +273,8 @@ class DatasetGenerator:
             "height": [shape[0] for shape in shapes],
             "width": [shape[1] for shape in shapes],
         }
+
+        self._resample_invalid_distortion(params, pano_path.stem, yaws)
 
         if "k1_hat" in params:
             height = torch.tensor(params["height"])
