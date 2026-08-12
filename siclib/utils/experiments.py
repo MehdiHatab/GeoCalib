@@ -108,6 +108,7 @@ def save_experiment(
     stop=False,
     distributed=False,
     cp_name=None,
+    scaler=None,
 ):
     """Save the current model to a checkpoint
     and return the best result so far."""
@@ -121,6 +122,8 @@ def save_experiment(
         "losses": losses,
         "eval": results,
     }
+    if scaler is not None:
+        checkpoint["grad_scaler"] = scaler.state_dict()
     if cp_name is None:
         cp_name = f"checkpoint_{epoch}_{iter_i}" + ("_interrupted" if stop else "") + ".tar"
     logger.info(f"Saving checkpoint {cp_name}")

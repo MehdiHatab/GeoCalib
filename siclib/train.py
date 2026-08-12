@@ -85,6 +85,9 @@ default_train_conf = {
     "pr_curves": {},
     "plot": None,
     "submodules": [],
+    # Some models intentionally detach auxiliary branches from the training loss.
+    # Enable this when using such a model with DistributedDataParallel.
+    "find_unused_parameters": False,
 }
 default_train_conf = OmegaConf.create(default_train_conf)
 
@@ -334,7 +337,14 @@ def training(rank, conf, output_dir, args):
         model.load_state_dict(init_cp["model"], strict=False)
     if args.distributed:
         model = torch.nn.SyncBatchNorm.convert_sync_batchnorm(model)
-        model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[device])
+        find_unused_parameters = conf.train.find_unused_parameters
+        if find_unused_parameters and rank == 0:
+            logger.info("DDP unused-parameter detection is enabled")
+        model = torch.nn.parallel.DistributedDataParallel(
+            model,
+            device_ids=[device],
+            find_unused_parameters=find_unused_parameters,
+        )
     if rank == 0 and args.print_arch:
         logger.info(f"Model: \n{model}")
 
@@ -375,6 +385,8 @@ def training(rank, conf, output_dir, args):
         optimizer.load_state_dict(init_cp["optimizer"])
         if "lr_scheduler" in init_cp:
             lr_scheduler.load_state_dict(init_cp["lr_scheduler"])
+        if "grad_scaler" in init_cp:
+            scaler.load_state_dict(init_cp["grad_scaler"])
 
     if rank == 0:
         logger.info("Starting training with configuration:\n%s", OmegaConf.to_yaml(conf))
@@ -609,6 +621,7 @@ def training(rank, conf, output_dir, args):
                             stop,
                             args.distributed,
                             cp_name="checkpoint_best.tar",
+                            scaler=scaler,
                         )
                         logger.info(f"New best val: {conf.train.best_key}={best_eval}")
                     if len(figures) > 0:
@@ -641,6 +654,7 @@ def training(rank, conf, output_dir, args):
                     output_dir,
                     stop,
                     args.distributed,
+                    scaler=scaler,
                 )
 
             if stop:
@@ -660,6 +674,7 @@ def training(rank, conf, output_dir, args):
                 output_dir=output_dir,
                 stop=stop,
                 distributed=args.distributed,
+                scaler=scaler,
             )
 
         epoch += 1
@@ -681,11 +696,18 @@ def loss_has_nan(loss: torch.Tensor, distributed: bool) -> bool:
 
 
 def main_worker(rank, conf, output_dir, args):
-    if rank == 0:
-        with capture_outputs(output_dir / "log.txt"):
+    try:
+        if rank == 0:
+            with capture_outputs(output_dir / "log.txt"):
+                training(rank, conf, output_dir, args)
+        else:
             training(rank, conf, output_dir, args)
-    else:
-        training(rank, conf, output_dir, args)
+    finally:
+        # Tear NCCL down on normal exits and Python exceptions. Without this,
+        # torch.multiprocessing reports a leaked process group and can leave the
+        # other worker waiting until spawn terminates it.
+        if args.distributed and torch.distributed.is_initialized():
+            torch.distributed.destroy_process_group()
 
 
 if __name__ == "__main__":

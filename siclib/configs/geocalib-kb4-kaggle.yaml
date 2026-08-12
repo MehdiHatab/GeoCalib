@@ -30,6 +30,11 @@ train:
   writer: null
   test_every_epoch: 1000 # skip heavy in-loop benchmarks on Kaggle
 
+  # The uncertainty heads only receive gradients through LM. They are
+  # intentionally unused when detach_optimizer is enabled, so tell DDP to
+  # mark them ready instead of failing on the following iteration.
+  find_unused_parameters: true
+
   lr_schedule:
     type: SequentialLR
     on_epoch: false
