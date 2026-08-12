@@ -83,7 +83,8 @@ class GeoCalib(nn.Module):
 
         Args:
             img (torch.Tensor): Input image, shape (C, H, W) or (1, C, H, W) or (B, C, H, W)
-            camera_model (str, optional): Camera model. Defaults to "pinhole".
+            camera_model (str, optional): Camera model
+                {pinhole, simple_radial, radial, simple_divisional, kb4}. Defaults to "pinhole".
             priors (Dict[str, torch.Tensor], optional): Prior parameters. Defaults to {}.
             shared_intrinsics (bool, optional): Whether to share intrinsics. Defaults to False.
             camera_R_rig (torch.Tensor, optional): Rotations from rig to cameras. Defaults to None.
@@ -108,6 +109,10 @@ class GeoCalib(nn.Module):
             prior_gravity = priors["gravity"]
             prior_gravity = prior_gravity[None] if len(prior_gravity.shape) == 0 else prior_gravity
             prior_values["prior_gravity"] = prior_gravity
+
+        if (prior_dist := priors.get("dist")) is not None:
+            prior_dist = prior_dist[None] if len(prior_dist.shape) == 0 else prior_dist
+            prior_values["prior_dist"] = prior_dist
 
         self.model.optimizer.set_camera_model(camera_model)
         self.model.optimizer.shared_intrinsics = shared_intrinsics

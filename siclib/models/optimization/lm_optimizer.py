@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 class LMOptimizer(BaseModel):
     default_conf = {
         # Camera model parameters
-        "camera_model": "pinhole",  # {"pinhole", "simple_radial", "simple_spherical"}
+        "camera_model": "pinhole",  # pinhole | simple_radial | radial | simple_divisional | kb4
         "shared_intrinsics": False,  # share focal length across all images in batch
         # LM optimizer parameters
         "num_steps": 10,
@@ -111,11 +111,7 @@ class LMOptimizer(BaseModel):
             self.estimate_focal = False
             logger.debug("Using provided focal as prior.")
 
-        self.estimate_dist = self.camera_model.name() in [
-            "radial",
-            "simple_radial",
-            "simple_divisional",
-        ]
+        self.estimate_dist = self.camera_model.num_dist_params() > 0
         if "prior_dist" in data:
             self.estimate_dist = False
             logger.debug("Using provided distortion as prior.")

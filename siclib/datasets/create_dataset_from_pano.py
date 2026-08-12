@@ -270,6 +270,7 @@ class DatasetGenerator:
             for i in range(self.conf.images_per_pano):
                 perspective_name = f"{pano_path.stem}_{i}.jpg"
                 info = {"fname": perspective_name} | {k: v[i].item() for k, v in params.items()}
+                info["f"] = float(cam.f.reshape(-1, 2)[i, 1])
                 infos.append(info)
 
             logger.info(f"Perspectives for {pano_path.stem} already exist.")
@@ -292,6 +293,7 @@ class DatasetGenerator:
             write_image(perspective_image, out_dir / perspective_name)
 
             info = {"fname": perspective_name} | {k: v[i].item() for k, v in params.items()}
+            info["f"] = float(cam.f.reshape(-1, 2)[i, 1])
             infos.append(info)
 
         return infos

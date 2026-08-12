@@ -71,7 +71,9 @@ def calculate_pixel_projection_error(
 
     if distortion_only:
         params = camera_gt._data.clone()
-        params[..., -2:] = camera_pred._data[..., -2:]
+        n_dist = type(camera_gt).num_dist_params()
+        if n_dist > 0:
+            params[..., 6 : 6 + n_dist] = camera_pred._data[..., 6 : 6 + n_dist]
         CameraModel = type(camera_gt)
         camera_pred = CameraModel(params)
 
@@ -114,6 +116,12 @@ def compute_camera_metrics(
         results["k1"].append(camera_pred.k1.item())
         k1_error = torch.abs(camera_pred.k1 - camera_gt.k1)
         results["k1_error"].append(k1_error.item())
+        for name in ("k2", "k3", "k4"):
+            if hasattr(camera_pred, name) and hasattr(camera_gt, name):
+                pred_k = getattr(camera_pred, name)
+                gt_k = getattr(camera_gt, name)
+                results[name].append(pred_k.item())
+                results[f"{name}_error"].append(torch.abs(pred_k - gt_k).item())
 
         if thresholds is None:
             return results

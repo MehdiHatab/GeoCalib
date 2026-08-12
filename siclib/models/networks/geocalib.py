@@ -43,7 +43,7 @@ class GeoCalib(BaseModel):
 
         out |= {
             k: data[k]
-            for k in ["image", "scales", "prior_gravity", "prior_focal", "prior_k1"]
+            for k in ["image", "scales", "prior_gravity", "prior_focal", "prior_k1", "prior_dist"]
             if k in data
         }
 

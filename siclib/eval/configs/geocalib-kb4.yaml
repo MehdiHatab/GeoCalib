@@ -1,0 +1,4 @@
+model:
+  name: networks.geocalib_pretrained
+  camera_model: kb4
+  model_weights: distorted
