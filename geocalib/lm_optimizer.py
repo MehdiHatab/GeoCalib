@@ -41,8 +41,9 @@ def get_trivial_estimation(data: Dict[str, torch.Tensor], camera_model: BaseCame
     init_p = ref.new_zeros((ref.shape[0],))
 
     focal = data.get("prior_focal", 0.7 * torch.max(batch_h, batch_w))
+    init_vfov = focal2fov(focal, h)
 
-    params = {"width": batch_w, "height": batch_h, "f": focal}
+    params = {"width": batch_w, "height": batch_h, "vfov": init_vfov}
     params |= {"scales": data["scales"]} if "scales" in data else {}
     params |= {"dist": data["prior_dist"]} if "prior_dist" in data else {}
     camera = camera_model.from_dict(params)
@@ -232,7 +233,7 @@ class LMOptimizer(nn.Module):
 
     default_conf = {
         # Camera model parameters
-        "camera_model": "pinhole",  # pinhole | simple_radial | radial | simple_divisional | kb4
+        "camera_model": "pinhole",  # {"pinhole", "simple_radial", "simple_spherical"}
         "shared_intrinsics": False,  # share focal length across all images in batch
         # LM optimizer parameters
         "num_steps": 30,
@@ -300,7 +301,11 @@ class LMOptimizer(nn.Module):
             self.estimate_focal = False
             logger.debug("Using provided focal as prior.")
 
-        self.estimate_dist = self.camera_model.num_dist_params() > 0
+        self.estimate_dist = self.camera_model.name() in [
+            "radial",
+            "simple_radial",
+            "simple_divisional",
+        ]
         if "prior_dist" in data:
             self.estimate_dist = False
             logger.debug("Using provided distortion as prior.")

@@ -44,7 +44,6 @@ You can also change the camera model using the following keys:
 - '1': Pinhole
 - '2': Simple Radial
 - '3': Simple Divisional
-- '4': Kannala-Brandt (KB4)
 
 Press 'q' to quit the demo.
 """
@@ -352,11 +351,8 @@ class InteractiveDemo:
         text += f"vFoV:  {vfov:.2f} (+- {fov_unc:.2f})\n"
         text += f"Focal: {focal:.2f} (+- {f_unc:.2f})"
 
-        if hasattr(camera, "dist"):
-            n = camera.num_dist_params()
-            ks = camera.dist[0, :n]
-            for i, k in enumerate(ks):
-                text += f"\nK{i+1}:    {k.item():.3f}"
+        if hasattr(camera, "k1"):
+            text += f"\nK1:    {camera.k1[0].item():.2f}"
 
         return text
 

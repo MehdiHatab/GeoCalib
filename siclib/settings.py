@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 
 # flake8: noqa
@@ -6,8 +5,8 @@ from pathlib import Path
 try:
     from settings import DATA_PATH, EVAL_PATH, TRAINING_PATH
 except ModuleNotFoundError:
-    # Override with env vars so Kaggle / cluster jobs can redirect outputs.
+    # @TODO: Add a way to patch paths
     root = Path(__file__).parent.parent  # top-level directory
-    DATA_PATH = Path(os.environ.get("GEOCALIB_DATA_PATH", root / "data"))
-    TRAINING_PATH = Path(os.environ.get("GEOCALIB_TRAINING_PATH", root / "outputs/training"))
-    EVAL_PATH = Path(os.environ.get("GEOCALIB_EVAL_PATH", root / "outputs/results"))
+    DATA_PATH = root / "data/"  # datasets and pretrained weights
+    TRAINING_PATH = root / "outputs/training/"  # training checkpoints
+    EVAL_PATH = root / "outputs/results/"  # evaluation results

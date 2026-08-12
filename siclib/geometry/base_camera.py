@@ -37,19 +37,14 @@ class BaseCamera(TensorWrapper):
         - dist: distortion parameters
 
         Args:
-            data (torch.Tensor): Camera parameters with shape (..., {6, 7, 8, 9, 10}).
+            data (torch.Tensor): Camera parameters with shape (..., {6, 7, 8}).
         """
-        # w, h, fx, fy, cx, cy, *dist  (pad legacy 6/7-param tensors to 8)
-        assert data.shape[-1] >= 6, data.shape
-        if data.shape[-1] < 8:
-            pad = data.new_zeros(data.shape[:-1] + (8 - data.shape[-1],))
-            data = torch.cat([data, pad], -1)
-        super().__init__(data)
+        # w, h, fx, fy, cx, cy, dist
+        assert data.shape[-1] in {6, 7, 8}, data.shape
 
-    @classmethod
-    def num_dist_params(cls) -> int:
-        """Number of distortion parameters (0 for pinhole)."""
-        return 0
+        pad = data.new_zeros(data.shape[:-1] + (8 - data.shape[-1],))
+        data = torch.cat([data, pad], -1) if data.shape[-1] != 8 else data
+        super().__init__(data)
 
     @classmethod
     def from_dict(cls, param_dict: Dict[str, torch.Tensor]) -> "BaseCamera":
@@ -72,32 +67,26 @@ class BaseCamera(TensorWrapper):
 
         f = param_dict.get("f") if vfov is None else fov2focal(vfov, h)
         if "dist" in param_dict:
-            dist = param_dict["dist"]
-            ks = [dist[..., i] for i in range(dist.shape[-1])]
+            k1 = param_dict["dist"][..., (0,)]
+            k2 = (
+                param_dict["dist"][..., (1,)]
+                if param_dict["dist"].shape[-1] == 2
+                else torch.zeros_like(k1)
+            )
         elif "k1_hat" in param_dict:
-            ks = [param_dict["k1_hat"] * (f / h) ** 2]
-            if "k2" in param_dict:
-                ks.append(param_dict["k2"])
-        else:
-            ks = []
-            for name in ("k1", "k2", "k3", "k4"):
-                if name in param_dict:
-                    ks.append(param_dict[name])
+            k1 = param_dict["k1_hat"] * (f / h) ** 2
 
-        # Pad to this model's coefficient count, but keep the historical 8-wide layout
-        # (k1, k2) for pinhole / 1-2 parameter models.
-        n_dist = max(cls.num_dist_params(), 2)
-        zeros = torch.zeros_like(f)
-        while len(ks) < n_dist:
-            ks.append(zeros)
-        ks = ks[:n_dist]
+            k2 = param_dict.get("k2", torch.zeros_like(k1))
+        else:
+            k1 = param_dict.get("k1", torch.zeros_like(f))
+            k2 = param_dict.get("k2", torch.zeros_like(f))
 
         fx, fy = f, f
         if "scales" in param_dict:
             scales = param_dict["scales"]
             fx = fx * scales[..., 0] / scales[..., 1]
 
-        params = torch.stack([w, h, fx, fy, cx, cy, *ks], dim=-1)
+        params = torch.stack([w, h, fx, fy, cx, cy, k1, k2], dim=-1)
         return cls(params)
 
     def pinhole(self):
