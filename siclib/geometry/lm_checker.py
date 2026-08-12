@@ -67,17 +67,10 @@ def sample_rig(
         "width": torch.full((n_cameras,), float(W)),
         "vfov": vfov,
     }
-    if hasattr(Cam, "num_dist_params") and Cam.num_dist_params() > 0:
-        n = Cam.num_dist_params()
-        if n >= 4:  # Kannala-Brandt / fisheye: k=0 is already equidistant
-            params["k1"] = rand(-0.08, 0.08, 1).expand(n_cameras).clone()
-            params["k2"] = rand(-0.04, 0.04, 1).expand(n_cameras).clone()
-            params["k3"] = rand(-0.02, 0.02, 1).expand(n_cameras).clone()
-            params["k4"] = rand(-0.01, 0.01, 1).expand(n_cameras).clone()
-        else:
-            params["k1"] = rand(-0.2, -0.05, 1).expand(n_cameras).clone()
-            if n >= 2:
-                params["k2"] = rand(0.0, 0.02, 1).expand(n_cameras).clone()
+    if hasattr(Cam, "num_dist_params"):  # distorted model -> mild shared barrel distortion
+        params["k1"] = rand(-0.2, -0.05, 1).expand(n_cameras).clone()
+        if Cam.num_dist_params() == 2:
+            params["k2"] = rand(0.0, 0.02, 1).expand(n_cameras).clone()
     cam = Cam.from_dict(params).float().to(device)
     gravity = Gravity.from_rp(rolls, pitches).float().to(device)
 
