@@ -33,7 +33,7 @@ class GeoCalib(nn.Module):
             )
             self.model = Model({})
         elif Path(weights).exists():
-            state_dict = torch.load(weights, map_location="cpu")
+            state_dict = torch.load(weights, map_location="cpu", weights_only=False)
             state_dict["conf"] = state_dict["conf"]["model"]
 
             # recursively remove weights from config

@@ -75,7 +75,9 @@ def load_experiment(exper, conf=None, get_last=False, ckpt=None):
     else:
         ckpt = exper
     logger.info(f"Loading checkpoint {ckpt.name}")
-    ckpt = torch.load(str(ckpt), map_location="cpu")
+    # Training checkpoints contain their resolved OmegaConf configuration.
+    # They are trusted artifacts produced by save_experiment below.
+    ckpt = torch.load(str(ckpt), map_location="cpu", weights_only=False)
 
     loaded_conf = OmegaConf.create(ckpt["conf"])
     OmegaConf.set_struct(loaded_conf, False)

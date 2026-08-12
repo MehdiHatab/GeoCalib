@@ -34,7 +34,7 @@ class GeoCalib(nn.Module):
                 url, model_dir, map_location="cpu", file_name=f"{weights}.tar"
             )
         elif Path(weights).exists():
-            state_dict = torch.load(weights, map_location="cpu")
+            state_dict = torch.load(weights, map_location="cpu", weights_only=False)
         else:
             raise ValueError(f"Invalid weights: {weights}")
 
