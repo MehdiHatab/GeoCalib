@@ -10,10 +10,9 @@ from omegaconf import DictConfig
 
 from siclib.datasets.augmentations import IdentityAugmentation, augmentations
 from siclib.datasets.base_dataset import BaseDataset
-from siclib.geometry.camera import SimpleRadial
+from siclib.geometry.camera import camera_models
 from siclib.geometry.gravity import Gravity
 from siclib.geometry.perspective_fields import get_perspective_field
-from siclib.utils.conversions import fov2focal
 from siclib.utils.image import ImagePreprocessor, load_image
 from siclib.utils.tools import fork_rng
 
@@ -23,18 +22,20 @@ logger = logging.getLogger(__name__)
 
 
 def load_csv(
-    csv_file: Path, img_root: Path
+    csv_file: Path, img_root: Path, camera_model: str = "simple_radial"
 ) -> Tuple[List[Dict[str, Any]], torch.Tensor, torch.Tensor]:
     """Load a CSV file containing image information.
 
     Args:
         csv_file (str): Path to the CSV file.
         img_root (str): Path to the root directory containing the images.
+        camera_model (str): Camera model used to pack the parameter tensor.
 
     Returns:
         list: List of dictionaries containing the image paths and camera parameters.
     """
     df = pd.read_csv(csv_file)
+    Camera = camera_models[camera_model]
 
     infos, params, gravity = [], [], []
     for _, row in df.iterrows():
@@ -42,11 +43,28 @@ def load_csv(
         w = row["width"]
         px = row.get("px", w / 2)
         py = row.get("py", h / 2)
-        vfov = row["vfov"]
-        f = fov2focal(torch.tensor(vfov), h)
-        k1 = row.get("k1", 0)
-        k2 = row.get("k2", 0)
-        params.append(torch.tensor([w, h, f, f, px, py, k1, k2]))
+        def _f(key, default=0.0):
+            if key not in row or pd.isna(row[key]):
+                return float(default)
+            return float(row[key])
+
+        param_dict = {
+            "width": float(w),
+            "height": float(h),
+            "cx": float(px),
+            "cy": float(py),
+            "k1": _f("k1"),
+            "k2": _f("k2"),
+            "k3": _f("k3"),
+            "k4": _f("k4"),
+        }
+        if "f" in row and pd.notna(row["f"]):
+            param_dict["f"] = float(row["f"])
+        else:
+            param_dict["vfov"] = float(row["vfov"])
+
+        cam = Camera.from_dict(param_dict)
+        params.append(cam._data.reshape(-1).float())
 
         roll = row["roll"]
         pitch = row["pitch"]
@@ -77,6 +95,7 @@ class SimpleDataset(BaseDataset):
         "use_prior_focal": False,
         "use_prior_gravity": False,
         "use_prior_k1": False,
+        "camera_model": "simple_radial",
         # image options
         "grayscale": False,
         "preprocessing": ImagePreprocessor.default_conf,
@@ -114,7 +133,10 @@ class _SimpleDataset(torch.utils.data.Dataset):
         # load image information
         assert f"{split}_csv" in conf, f"Missing {split}_csv in conf"
         infos_path = self.conf.get(f"{split}_csv")
-        self.infos, self.parameters, self.gravity = load_csv(infos_path, self.img_dir)
+        self.infos, self.parameters, self.gravity = load_csv(
+            infos_path, self.img_dir, camera_model=conf.camera_model
+        )
+        self.CameraModel = camera_models[conf.camera_model]
 
         # define augmentations
         aug_name = conf.augmentations.name
@@ -145,8 +167,7 @@ class _SimpleDataset(torch.utils.data.Dataset):
         image = load_image(path, self.conf.grayscale, return_tensor=False)
         image = self.augmentation(image, return_tensor=True)
 
-        # create radial camera -> same as pinhole if k1 = 0
-        camera = SimpleRadial(parameters[None]).float()
+        camera = self.CameraModel(parameters[None]).float()
 
         roll, pitch = gravity[None].unbind(-1)
         gravity = Gravity.from_rp(roll, pitch)

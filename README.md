@@ -93,6 +93,7 @@ Controls:
 >- ```1```: Pinhole -> Simple and fast
 >- ```2```: Simple Radial -> For small distortions
 >- ```3```: Simple Divisional -> For large distortions
+>- ```4```: Kannala-Brandt (KB4) -> OpenCV fisheye (k1–k4)
 >
 >Press ```q``` to quit the demo.
 
@@ -114,11 +115,12 @@ GeoCalib currently supports the following camera models via the `camera_model` p
 2. `simple_radial` models weak distortions with a single polynomial distortion parameter `k1`.
 3. `radial` models stronger distortions with polynomial distortion parameters `k1`, `k2` (thanks to [RuibinMa #25](https://github.com/cvg/GeoCalib/pull/25)).
 4. `simple_divisional` models strong fisheye distortions with a single distortion parameter `k1`, as proposed by Fitzgibbon in [_Simultaneous linear estimation of multiple view geometry and lens distortion_](https://www.robots.ox.ac.uk/~vgg/publications/2001/Fitzgibbon01b/fitzgibbon01b.pdf) (CVPR 2001).
+5. `kb4` (alias `kannala_brandt`) is the OpenCV / Kannala–Brandt fisheye model with four coefficients `k1, k2, k3, k4`. Even at `k=0` this is an *equidistant* fisheye (not a pinhole). It is limited to fields of view below 180° because GeoCalib's perspective-field formulation uses a pinhole intermediate plane. The official `"distorted"` weights can estimate KB4 without retraining; for the best results on strong fisheye, fine-tune on KB4 renders (see [`train_kb4_kaggle.ipynb`](train_kb4_kaggle.ipynb)).
 
 The default model is optimized for pinhole images. To handle lens distortion, use the following:
 ```python
 model = GeoCalib(weights="distorted")  # default is "pinhole"
-result = model.calibrate(image, camera_model="simple_radial")  # or pinhole, simple_divisional
+result = model.calibrate(image, camera_model="kb4")  # or simple_radial, radial, simple_divisional
 ```
 The principal point is assumed to be at the center of the image and is not optimized. Additional models can be implemented by extending the [`Camera`](geocalib/camera.py) object.
 
@@ -552,6 +554,14 @@ To create the OpenPano dataset with radial distortion, run the following command
 python -m siclib.datasets.create_dataset_from_pano --config-name openpano_radial
 ```
 
+To create a Kannala–Brandt (KB4) fisheye version, run:
+
+```bash
+python -m siclib.datasets.create_dataset_from_pano --config-name openpano-kb4 n_workers=10 device=cuda
+```
+
+This writes `data/openpano/openpano_kb4` with sampled `k1..k4` and angular fields of view in `[60°, 160°]`.
+
 </details>
 
 </details>
@@ -598,6 +608,14 @@ python -m siclib.train geocalib-pinhole-openpano \
     --distributed \
     train.writer=tensorboard
 ```
+
+To fine-tune the official distorted weights for the Kannala–Brandt (KB4) model, first generate the KB4 dataset (see above), download [`geocalib-distorted.tar`](https://github.com/cvg/GeoCalib/releases/download/v1.0/geocalib-distorted.tar) into `weights/`, then run:
+
+```bash
+python -m siclib.train geocalib-kb4 --conf geocalib-kb4 --distributed --mixed_precision float16
+```
+
+A Kaggle notebook that uses both GPUs and automatically resumes after you stop the session is in [`train_kb4_kaggle.ipynb`](train_kb4_kaggle.ipynb).
 
 The model can then be evaluated using its experiment name:
 

@@ -67,11 +67,13 @@ def get_heuristic_estimation(data: Dict[str, torch.Tensor], camera_model: BaseCa
     init_vfov = init_vfov.clamp(min=deg2rad(20), max=deg2rad(120))
 
     focal = data.get("prior_focal")
-    init_vfov = init_vfov if focal is None else focal2fov(focal, h)
-
-    params = {"width": batch_w, "height": batch_h, "vfov": init_vfov}
+    if focal is None:
+        params = {"width": batch_w, "height": batch_h, "vfov": init_vfov}
+    else:
+        params = {"width": batch_w, "height": batch_h, "f": focal}
     params |= {"scales": data["scales"]} if "scales" in data else {}
     params |= {"k1": data["prior_k1"]} if "prior_k1" in data else {}
+    params |= {"dist": data["prior_dist"]} if "prior_dist" in data else {}
     camera = camera_model.from_dict(params)
     camera = camera.float().to(data["up_field"].device)
 
@@ -106,11 +108,11 @@ def get_trivial_estimation(data: Dict[str, torch.Tensor], camera_model: BaseCame
     init_p = ref.new_zeros((ref.shape[0],))
 
     focal = data.get("prior_focal", 0.7 * torch.max(batch_h, batch_w))
-    init_vfov = init_vfov if focal is None else focal2fov(focal, h)
 
-    params = {"width": batch_w, "height": batch_h, "vfov": init_vfov}
+    params = {"width": batch_w, "height": batch_h, "f": focal}
     params |= {"scales": data["scales"]} if "scales" in data else {}
     params |= {"k1": data["prior_k1"]} if "prior_k1" in data else {}
+    params |= {"dist": data["prior_dist"]} if "prior_dist" in data else {}
     camera = camera_model.from_dict(params)
     camera = camera.float().to(ref.device)
 
