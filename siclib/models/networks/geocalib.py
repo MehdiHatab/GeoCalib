@@ -1,5 +1,7 @@
 import logging
 
+import torch
+
 from siclib.models import get_model
 from siclib.models.base_model import BaseModel
 
@@ -15,6 +17,9 @@ class GeoCalib(BaseModel):
         "ll_enc": {"name": "encoders.low_level_encoder"},
         "perspective_decoder": {"name": "decoders.perspective_decoder"},
         "optimizer": {"name": "optimization.lm_optimizer"},
+        # Run LM for predictions and metrics, but do not backpropagate through it.
+        # This is useful for memory-constrained fine-tuning of the perspective fields.
+        "detach_optimizer": False,
     }
 
     required_data_keys = ["image"]
@@ -48,7 +53,32 @@ class GeoCalib(BaseModel):
         }
 
         if self.optimizer is not None:
-            out |= self.optimizer(out)
+            # Solving the LM system in float16 makes its Hessian and Cholesky
+            # factorization unnecessarily fragile. Cast floating inputs and
+            # disable autocast for this numerical block. Casting preserves the
+            # graph unless detach_optimizer was explicitly requested.
+            optimizer_input = {}
+            for key, value in out.items():
+                if isinstance(value, torch.Tensor):
+                    value = value.detach() if self.conf.detach_optimizer else value
+                    value = value.float() if value.is_floating_point() else value
+                optimizer_input[key] = value
+
+            device_type = optimizer_input["up_field"].device.type
+            with torch.autocast(device_type=device_type, enabled=False):
+                out |= self.optimizer(optimizer_input)
+
+            if self.conf.detach_optimizer:
+                # Confidence is only trained through the LM objective (the field
+                # losses deliberately treat it as a fixed weight). Keep it as an
+                # inference output, but remove it from the returned autograd graph
+                # so DDP can identify its prediction heads as unused.
+                out = {
+                    key: value.detach()
+                    if key.endswith("_confidence") and isinstance(value, torch.Tensor)
+                    else value
+                    for key, value in out.items()
+                }
 
         return out
 
@@ -60,7 +90,8 @@ class GeoCalib(BaseModel):
             opt_losses, param_metrics = self.optimizer.loss(pred, data)
             losses |= opt_losses
             metrics |= param_metrics
-            total = total + opt_losses["param_total"]
+            if not self.conf.detach_optimizer:
+                total = total + opt_losses["param_total"]
 
         losses["total"] = total
         return losses, metrics

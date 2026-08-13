@@ -5,6 +5,7 @@ import unittest
 import torch
 from torch.func import jacfwd, vmap
 
+from geocalib.camera import KB4 as InferenceKB4
 from siclib.geometry.camera import KB4, Pinhole, camera_models
 from siclib.geometry.gravity import Gravity
 from siclib.geometry.perspective_fields import get_perspective_field
@@ -82,6 +83,73 @@ class TestKB4Model(unittest.TestCase):
         z = torch.zeros(1, 4, 2)
         scale, _ = cam.distort(z, return_scale=True)
         self.assertTrue(torch.allclose(scale, torch.ones_like(scale), atol=1e-6))
+
+    def test_batched_undistort_validity_shape(self):
+        batch_size, num_points = 8, 17
+        cam = KB4(_camera()._data.expand(batch_size, -1).clone())
+        points = torch.rand(batch_size, num_points, 2) - 0.5
+        distorted, _ = cam.distort(points)
+        undistorted, valid = cam.undistort(distorted)
+        self.assertEqual(valid.shape, (batch_size, num_points))
+        self.assertTrue(valid.all())
+        self.assertTrue(torch.allclose(undistorted, points, atol=1e-4, rtol=1e-4))
+
+    def test_valid_distorted_radius_can_exceed_half_pi(self):
+        cam = _camera(k=[0.1, 0.03, 0.0, 0.0])
+        theta = torch.tensor(1.4)
+        point = torch.tensor([[[torch.tan(theta), 0.0]]])
+        distorted, _ = cam.distort(point)
+        self.assertGreater(distorted.norm(dim=-1).item(), torch.pi / 2)
+        undistorted, valid = cam.undistort(distorted)
+        self.assertTrue(valid.all())
+        self.assertTrue(torch.allclose(undistorted, point, atol=1e-3, rtol=1e-4))
+
+    def test_distortion_validity_rejects_folded_mapping(self):
+        coefficients = torch.tensor(
+            [
+                K,
+                [0.0179, -0.0170, -0.0334, 0.00108],
+            ]
+        )
+        valid = KB4.distortion_is_valid(coefficients)
+        self.assertTrue(valid[0])
+        self.assertFalse(valid[1])
+
+    def test_batched_panorama_render(self):
+        batch_size, height, width = 8, 24, 24
+        cam = KB4.from_dict(
+            {
+                "height": torch.full((batch_size,), height),
+                "width": torch.full((batch_size,), width),
+                "vfov": torch.linspace(deg2rad(65.0), deg2rad(115.0), batch_size),
+                "dist": torch.tensor(K).expand(batch_size, -1),
+            }
+        ).float()
+        gravity = Gravity.from_rp(torch.zeros(batch_size), torch.zeros(batch_size))
+        panorama = torch.rand(3, 48, 96)
+        images = cam.get_img_from_pano(
+            panorama,
+            gravity,
+            yaws=torch.linspace(0, 2 * torch.pi, batch_size + 1)[:-1],
+            resize_factor=torch.ones(batch_size),
+        )
+        self.assertEqual(images.shape, (batch_size, 3, height, width))
+        self.assertTrue(torch.isfinite(images).all())
+
+    def test_inference_camera_dense_grid_does_not_expand_validity_mask(self):
+        height, width = 32, 32
+        cam = InferenceKB4.from_dict(
+            {
+                "height": [height],
+                "width": [width],
+                "vfov": [deg2rad(100.0)],
+                "dist": [K],
+            }
+        ).float()
+        rays, valid = cam.image2world(cam.pixel_coordinates())
+        self.assertEqual(rays.shape, (1, height * width, 3))
+        self.assertEqual(valid.shape, (1, height * width))
+        self.assertTrue(torch.isfinite(rays).all())
 
 
 class TestKB4Jacobians(unittest.TestCase):

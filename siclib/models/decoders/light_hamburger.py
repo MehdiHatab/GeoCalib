@@ -55,6 +55,16 @@ class _MatrixDecomposition2DBase(nn.Module):
         raise NotImplementedError
 
     def forward(self, x, return_bases=False):
+        # NMF uses repeated matrix products and multiplicative divisions. In
+        # float16, small denominators can underflow during backward even when
+        # the forward output and loss are finite. Keep this parameter-free
+        # numerical block in float32 under mixed precision.
+        input_dtype = x.dtype
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            x = self._forward_float(x.float(), return_bases=return_bases)
+        return x.to(input_dtype)
+
+    def _forward_float(self, x, return_bases=False):
         B, C, H, W = x.shape
 
         # (B, C, H, W) -> (B * S, D, N)

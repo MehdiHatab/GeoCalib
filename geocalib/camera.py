@@ -1179,7 +1179,19 @@ class KB4(BaseCamera):
         theta = self._undistort_theta(r_d_safe)
         r = torch.tan(theta)
         scale = torch.where(r_d < self._eps_r, torch.ones_like(r_d), r / r_d_safe)
-        valid = (r_d < self._max_theta) & torch.isfinite(scale.squeeze(-1))
+
+        # theta_d is a distorted radius and can legitimately exceed pi/2.
+        # Validate the recovered incident angle and its reprojection instead.
+        # Keep every validity term at shape (..., N); combining (..., N, 1)
+        # with (..., N) would broadcast to (..., N, N) and exhaust memory.
+        P, *_ = self._poly_PQ(theta, p2d)
+        inversion_error = (theta * P - r_d).abs()
+        tolerance = 1e-5 + 1e-4 * r_d
+        valid = (
+            (theta.squeeze(-1) < self._max_theta)
+            & torch.isfinite(scale.squeeze(-1))
+            & (inversion_error.squeeze(-1) <= tolerance.squeeze(-1))
+        )
         return p2d * scale, valid
 
     @autocast
