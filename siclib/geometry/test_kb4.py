@@ -5,6 +5,7 @@ import unittest
 import torch
 from torch.func import jacfwd, vmap
 
+from geocalib.camera import KB4 as InferenceKB4
 from siclib.geometry.camera import KB4, Pinhole, camera_models
 from siclib.geometry.gravity import Gravity
 from siclib.geometry.perspective_fields import get_perspective_field
@@ -134,6 +135,21 @@ class TestKB4Model(unittest.TestCase):
         )
         self.assertEqual(images.shape, (batch_size, 3, height, width))
         self.assertTrue(torch.isfinite(images).all())
+
+    def test_inference_camera_dense_grid_does_not_expand_validity_mask(self):
+        height, width = 32, 32
+        cam = InferenceKB4.from_dict(
+            {
+                "height": [height],
+                "width": [width],
+                "vfov": [deg2rad(100.0)],
+                "dist": [K],
+            }
+        ).float()
+        rays, valid = cam.image2world(cam.pixel_coordinates())
+        self.assertEqual(rays.shape, (1, height * width, 3))
+        self.assertEqual(valid.shape, (1, height * width))
+        self.assertTrue(torch.isfinite(rays).all())
 
 
 class TestKB4Jacobians(unittest.TestCase):
